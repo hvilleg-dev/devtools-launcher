@@ -1,103 +1,26 @@
-# 🏗️ Architecture — devtools-launcher
+# Architecture
 
-## System Overview
+[README](../README.md)
 
-```mermaid
-graph TD
-    A["CLI Entry Point<br/>commander.js"] -->|parses| B["Command Router"]
-    B -->|list| C["Tool Registry"]
-    B -->|run| D["Tool Launcher"]
-    B -->|inspect| E["Socket Inspector"]
-    
-    D -->|spawns| F["Child Process<br/>Process Manager"]
-    F -->|monitors| G["File Watcher"]
-    G -->|triggers| F
-    
-    E -->|monitors| H["Network Sockets<br/>Debug Mode"]
-    
-    style A fill:#4CAF50,color:#fff
-    style D fill:#2196F3,color:#fff
-    style E fill:#FF9800,color:#fff
-    style C fill:#9C27B0,color:#fff
-```
-
-## Core Components
-
-### 1. **CLI Entry Point** (`cli.ts`)
-- Uses `commander.js` for argument parsing
-- Routes commands to appropriate handlers
-- Provides user-friendly output with `chalk` colors
-
-### 2. **Tool Registry** (`launcher.ts` → `registerDefaultTools()`)
-- In-memory Map of registered tools
-- Each tool: `name`, `description`, `command`, optional `port`
-- Extensible for custom tool registration
-
-### 3. **Tool Launcher** (`launcher.ts` → `run()`)
-- Spawns child processes for registered tools
-- Optional `--watch` flag enables file watching
-- Supports custom port configuration
-
-### 4. **Socket Inspector** (`launcher.ts` → `inspectSocket()`)
-- Monitors open connections on specified port
-- Useful for debugging active dev servers
-- Cross-platform socket inspection
-
-## Data Flow
+devtools-launcher is four small modules with no runtime dependencies.
 
 ```mermaid
-sequenceDiagram
-    actor User
-    participant CLI
-    participant Registry
-    participant Launcher
-    participant Tool
-
-    User->>CLI: devtools-launcher run devserver --watch
-    CLI->>Registry: lookupTool('devserver')
-    Registry-->>CLI: Tool object
-    CLI->>Launcher: run(tool, {watch: true})
-    Launcher->>Tool: spawn(command)
-    activate Tool
-    Tool-->>Launcher: Process PID
-    Launcher->>Launcher: enableFileWatcher()
-    Tool-->>Launcher: stdout/stderr streams
-    deactivate Tool
+graph LR
+    A[cli.ts] --> B[config.ts]
+    A --> C[runner.ts]
+    A --> D[ports.ts]
+    B -->|devtools.json + package.json scripts| A
+    C -->|child processes, labeled output, fs.watch| A
+    D -->|TCP connect to 127.0.0.1 and ::1| A
 ```
 
-## Type System
+- **`config.ts`** reads `devtools.json` (`tools` object: `command`, optional `description`, `cwd`, `port`, `env`) and adds every `package.json` script as `npm:<script>`.
+- **`runner.ts`** starts each tool with the system shell, prefixes every output line with the tool's name, and returns the first non-zero exit code. With `--watch` it uses `fs.watch` (recursive, ignoring `node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`), waits 300 ms for changes to settle, stops every tool and starts them again. Processes are stopped as a tree: a process group on macOS and Linux, `taskkill /T` on Windows.
+- **`ports.ts`** tries a TCP connection to `127.0.0.1` and `::1`. If one answers within 500 ms, the port is in use.
+- **`cli.ts`** parses the arguments and maps exit codes: `0` success, `1` a tool or the config failed, `2` wrong usage.
 
-```typescript
-// Core types
-interface Tool {
-  name: string;
-  description: string;
-  command: string;
-  port?: number;
-}
+## Trade-offs
 
-interface LaunchOptions {
-  port?: number;
-  watch?: boolean;
-}
-```
-
-## Testing Strategy
-
-- **Unit Tests:** Tool registry, launch logic, socket inspection
-- **Integration Tests:** CLI commands with real spawning
-- **Coverage Target:** 80%+ statements/branches/lines
-
-## Deployment & Distribution
-
-- Built for **npm**: `npm install -g devtools-launcher`
-- Binary entry point via `package.json` bin field
-- TypeScript compiled to CommonJS (`dist/`)
-- Source maps for debugging
-
-## Future Enhancements
-
-- [ ] Configuration file support (`.devtools.yml`)
-- [ ] Custom plugin loader
-- [ ] Shell integration (bash/zsh completion)
-- [ ] GUI dashboard for tool management
+- **Shell commands** keep `devtools.json` simple (`"npm run dev"`), at the cost of shell differences between Windows and macOS/Linux.
+- **No process manager:** tools stop when you press Ctrl+C. There is no daemon, no log files and no restart on crash.
+- **Port check, not socket inspection:** it tells you whether something listens on a port, not which process it is.
